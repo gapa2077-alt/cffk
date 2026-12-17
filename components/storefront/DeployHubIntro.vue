@@ -1,5 +1,5 @@
 <template>
-  <div v-if="visible" class="dh-intro" :class="{ 'dh-intro--leaving': leaving }" role="dialog" aria-label="DeployHub 开场">
+  <div v-if="visible" class="dh-intro" :class="{ 'dh-intro--leaving': leaving, 'dh-intro--reduced': reducedMotion }" role="dialog" aria-label="DeployHub 开场">
     <canvas ref="canvasRef" class="dh-intro__canvas" aria-hidden="true" />
     <div class="dh-intro__brand" aria-hidden="true">
       <div class="dh-intro__mark">D</div>
@@ -16,14 +16,16 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
 
-const SESSION_KEY = "deployhub-intro-seen-v1";
+const SESSION_KEY = "deployhub-intro-seen-v2";
 const TOTAL_MS = 3000;
 const REVEAL_MS = 2550;
 const SKIP_GUARD_MS = 700;
+const REDUCED_HOLD_MS = 1200;
 
 const letters = "DeployHub".split("");
 const visible = ref(true);
 const leaving = ref(false);
+const reducedMotion = ref(false);
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 
 let rafId = 0;
@@ -44,7 +46,10 @@ function finish() {
 }
 
 function skip() {
-  if (!startAt || performance.now() - startAt < SKIP_GUARD_MS) return;
+  if (!startAt) return;
+  // Static brand frame: allow skipping right away. Animated intro keeps the
+  // 0.7s guard against accidental taps.
+  if (!reducedMotion.value && performance.now() - startAt < SKIP_GUARD_MS) return;
   finish();
 }
 
@@ -210,19 +215,33 @@ function resize() {
   canvas.height = Math.floor(window.innerHeight * dpr);
 }
 
+function onResize() {
+  resize();
+  // Resizing clears the canvas; repaint the static frame in reduced mode.
+  if (reducedMotion.value && startAt && !finished) draw(startAt + REVEAL_MS);
+}
+
 onMounted(() => {
   let seen = false;
   try { seen = sessionStorage.getItem(SESSION_KEY) === "1"; } catch { seen = false; }
-  if (seen || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  if (seen) {
     visible.value = false;
     finished = true;
     return;
   }
+  reducedMotion.value = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   resize();
-  window.addEventListener("resize", resize);
+  window.addEventListener("resize", onResize);
   // Start the clock only after the overlay has actually painted.
   requestAnimationFrame(() => requestAnimationFrame(() => {
     startAt = performance.now();
+    if (reducedMotion.value) {
+      // No large motion: paint one composed brand/pipeline frame, hold it
+      // briefly, then fade out. Skip button stays available throughout.
+      draw(startAt + REVEAL_MS);
+      revealTimer = window.setTimeout(finish, REDUCED_HOLD_MS);
+      return;
+    }
     rafId = requestAnimationFrame(draw);
     revealTimer = window.setTimeout(finish, TOTAL_MS - 450);
   }));
@@ -232,7 +251,7 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(rafId);
   window.clearTimeout(revealTimer);
   window.clearTimeout(hideTimer);
-  window.removeEventListener("resize", resize);
+  window.removeEventListener("resize", onResize);
 });
 </script>
 
@@ -296,5 +315,18 @@ onBeforeUnmount(() => {
 @keyframes dh-letter-in { to { opacity: 1; transform: none; } }
 @keyframes dh-fade-in { to { opacity: 1; } }
 @keyframes dh-progress { from { transform: scaleX(0); } to { transform: scaleX(1); } }
-@media (prefers-reduced-motion: reduce) { .dh-intro { display: none; } }
+/* Reduced motion (e.g. Windows animations off): show a static brand frame
+   instead of hiding the intro or playing large motion. */
+.dh-intro--reduced { transition: opacity 0.45s ease; }
+.dh-intro--reduced.dh-intro--leaving { transform: none; }
+.dh-intro--reduced .dh-intro__mark,
+.dh-intro--reduced .dh-intro__word span,
+.dh-intro--reduced .dh-intro__tagline,
+.dh-intro--reduced .dh-intro__progress span { animation: none; opacity: 1; transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  .dh-intro__mark,
+  .dh-intro__word span,
+  .dh-intro__tagline,
+  .dh-intro__progress span { animation: none; opacity: 1; transform: none; }
+}
 </style>
