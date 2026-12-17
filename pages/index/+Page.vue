@@ -164,7 +164,7 @@
                   <p v-if="productSubtitle(product)">{{ productSubtitle(product) }}</p>
                   <div>
                     <small>{{ stockLabel(product) }}</small>
-                    <strong>¥{{ product.price }} <span>人民币</span></strong>
+                    <strong>{{ product.price }} <span>人民币</span></strong>
                   </div>
                 </div>
               </a>
