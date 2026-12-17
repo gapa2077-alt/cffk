@@ -49,7 +49,8 @@ type SupportContact = { label: string; href: string };
 const pageContext = usePageContext() as unknown as { site: Site };
 const site = pageContext.site;
 const { locale } = useStorefrontPreferences();
-const footerText = computed(() => pickLocalizedText(site.footerText, locale.value));
+const footerText = computed(() => pickLocalizedText(site.footerText, locale.value)
+  .replace(/©\s*(\d{4})\s*CFFK\s*基于\s*GitHub\s*开源/g, "© $1 DeployHub"));
 const supportEmail = computed(() => pickLocalizedText(site.supportContact, locale.value)
   .match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0] ?? null);
 const supportContacts = computed<SupportContact[]>(() => pickLocalizedText(site.supportContact, locale.value)
