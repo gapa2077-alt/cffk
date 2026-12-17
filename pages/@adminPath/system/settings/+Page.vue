@@ -179,13 +179,13 @@
                 <VeeField v-slot="{ componentField, errors }" name="footerText" :validate-on-input="true">
                   <Field v-show="editorLocale === 'zh-CN'" :data-invalid="errors.length > 0">
                     <FieldLabel for="site-footer-text">页脚文案</FieldLabel>
-                    <Textarea id="site-footer-text" v-bind="componentField" rows="3" placeholder="例如：© 2026 CFFK 版权所有" :aria-invalid="errors.length > 0" />
+                    <Textarea id="site-footer-text" v-bind="componentField" rows="3" placeholder="例如：© 2026 DeployHub 版权所有" :aria-invalid="errors.length > 0" />
                     <FieldError v-if="errors.length" :errors="errors" />
                   </Field>
                 </VeeField>
                 <Field v-show="editorLocale !== 'zh-CN'">
                   <FieldLabel for="site-footer-text">页脚文案（{{ localeLabel(editorLocale) }}）</FieldLabel>
-                  <Textarea id="site-footer-text" v-model="activeTranslation.footerText" rows="3" maxlength="1000" placeholder="例如：© 2026 CFFK 版权所有" />
+                  <Textarea id="site-footer-text" v-model="activeTranslation.footerText" rows="3" maxlength="1000" placeholder="例如：© 2026 DeployHub 版权所有" />
                 </Field>
               </div>
 
