@@ -1,5 +1,5 @@
 <template>
-  <div v-if="visible" class="dh-intro" :class="{ 'dh-intro--leaving': leaving, 'dh-intro--reduced': reducedMotion }" role="dialog" aria-label="DeployHub 开场">
+  <div v-if="visible" class="dh-intro" :class="{ 'dh-intro--leaving': leaving }" role="dialog" aria-label="DeployHub 开场">
     <canvas ref="canvasRef" class="dh-intro__canvas" aria-hidden="true" />
     <div class="dh-intro__brand" aria-hidden="true">
       <div class="dh-intro__mark">D</div>
@@ -16,23 +16,38 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
 
-const SESSION_KEY = "deployhub-intro-seen-v2";
+const SESSION_KEY = "deployhub-intro-seen-v3";
 const TOTAL_MS = 3000;
 const REVEAL_MS = 2550;
 const SKIP_GUARD_MS = 700;
-const REDUCED_HOLD_MS = 1200;
+const MAX_DPR = 1.5;
+const MAX_CANVAS_W = 1920;
+const MAX_CANVAS_H = 1200;
 
 const letters = "DeployHub".split("");
 const visible = ref(true);
 const leaving = ref(false);
-const reducedMotion = ref(false);
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 
 let rafId = 0;
 let startAt = 0;
 let revealTimer = 0;
 let hideTimer = 0;
+let resizeTimer = 0;
 let finished = false;
+let ctx: CanvasRenderingContext2D | null = null;
+let bgGradient: CanvasGradient | null = null;
+let coreGradient: CanvasGradient | null = null;
+let viewW = 0;
+let viewH = 0;
+
+// Adaptive quality: start from viewport size, then step down if frames run
+// long. Levels only cut particle count and grid density, never the story.
+let particleBudget = 90;
+let gridStep = 1;
+let frameCount = 0;
+let frameTimeTotal = 0;
+let lastFrameAt = 0;
 
 function finish() {
   if (finished) return;
@@ -42,77 +57,91 @@ function finish() {
   hideTimer = window.setTimeout(() => {
     visible.value = false;
     cancelAnimationFrame(rafId);
-  }, 450);
+  }, TOTAL_MS - REVEAL_MS);
 }
 
 function skip() {
   if (!startAt) return;
-  // Static brand frame: allow skipping right away. Animated intro keeps the
-  // 0.7s guard against accidental taps.
-  if (!reducedMotion.value && performance.now() - startAt < SKIP_GUARD_MS) return;
+  if (performance.now() - startAt < SKIP_GUARD_MS) return;
   finish();
 }
 
-type Particle = { angle: number; radius: number; speed: number; size: number; hue: number };
+type Particle = { angle: number; radius: number; speed: number; size: number; orange: boolean };
+
+// Precomputed once; drawing never allocates particle objects per frame.
+const PARTICLES: Particle[] = Array.from({ length: 90 }, (_, i) => ({
+  angle: (i * 137.5 * Math.PI) / 180,
+  radius: 90 + ((i * 53) % 260),
+  speed: 0.25 + ((i * 29) % 70) / 100,
+  size: 1 + (i % 3),
+  orange: i % 5 === 0,
+}));
+
+function adaptQuality(now: number) {
+  if (lastFrameAt) {
+    frameTimeTotal += now - lastFrameAt;
+    frameCount += 1;
+    if (frameCount >= 30) {
+      const avg = frameTimeTotal / frameCount;
+      if (avg > 24 && particleBudget > 40) {
+        particleBudget = particleBudget > 60 ? 60 : 40;
+        gridStep = 2;
+      }
+      frameCount = 0;
+      frameTimeTotal = 0;
+    }
+  }
+  lastFrameAt = now;
+}
 
 function draw(now: number) {
   const canvas = canvasRef.value;
-  if (!canvas || finished) return;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
+  if (!canvas || !ctx || finished) return;
+  adaptQuality(now);
   const elapsed = now - startAt;
   const t = Math.min(elapsed / REVEAL_MS, 1);
-  const w = canvas.width;
-  const h = canvas.height;
+  const w = viewW;
+  const h = viewH;
   const cx = w / 2;
   const cy = h * 0.42;
   const scale = Math.min(w, h) / 520;
 
-  ctx.clearRect(0, 0, w, h);
-  const bg = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(w, h) * 0.75);
-  bg.addColorStop(0, "#12275c");
-  bg.addColorStop(0.45, "#081636");
-  bg.addColorStop(1, "#030816");
-  ctx.fillStyle = bg;
+  ctx.fillStyle = bgGradient ?? "#030816";
   ctx.fillRect(0, 0, w, h);
 
-  // Perspective grid floor.
+  // Perspective grid floor, batched into a single path/stroke.
   ctx.strokeStyle = "rgba(56,150,255,0.16)";
   ctx.lineWidth = 1;
   const horizon = h * 0.68;
-  for (let i = -10; i <= 10; i += 1) {
-    ctx.beginPath();
+  ctx.beginPath();
+  for (let i = -10; i <= 10; i += gridStep) {
     ctx.moveTo(cx + i * 34 * scale, horizon);
     ctx.lineTo(cx + i * 190 * scale, h);
-    ctx.stroke();
   }
-  for (let i = 0; i < 7; i += 1) {
+  for (let i = 0; i < 7; i += gridStep) {
     const y = horizon + ((i / 7) ** 1.8) * (h - horizon);
-    ctx.beginPath();
     ctx.moveTo(0, y);
     ctx.lineTo(w, y);
-    ctx.stroke();
   }
+  ctx.stroke();
 
-  // Particles converging into the core.
-  const particles: Particle[] = Array.from({ length: 90 }, (_, i) => ({
-    angle: (i * 137.5 * Math.PI) / 180,
-    radius: 90 + ((i * 53) % 260),
-    speed: 0.25 + ((i * 29) % 70) / 100,
-    size: 1 + (i % 3),
-    hue: i % 5 === 0 ? 28 : 205,
-  }));
-  for (const p of particles) {
-    const progress = Math.min(t * p.speed * 1.7, 1);
-    const r = p.radius * scale * (1 - progress * 0.88);
-    const a = p.angle + elapsed * 0.00035 * p.speed;
-    const x = cx + Math.cos(a) * r;
-    const y = cy + Math.sin(a) * r * 0.62;
-    ctx.beginPath();
-    ctx.fillStyle = `hsla(${p.hue},95%,68%,${0.25 + progress * 0.75})`;
-    ctx.arc(x, y, p.size * scale, 0, Math.PI * 2);
-    ctx.fill();
+  // Particles converging into the core, grouped by colour to avoid
+  // per-particle fillStyle string building.
+  for (const orange of [false, true]) {
+    ctx.fillStyle = orange ? "#ffb066" : "#6fc3ff";
+    for (let i = 0; i < particleBudget; i += 1) {
+      const p = PARTICLES[i];
+      if (p.orange !== orange) continue;
+      const progress = Math.min(t * p.speed * 1.7, 1);
+      const r = p.radius * scale * (1 - progress * 0.88);
+      const a = p.angle + elapsed * 0.00035 * p.speed;
+      ctx.globalAlpha = 0.25 + progress * 0.75;
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(a) * r, cy + Math.sin(a) * r * 0.62, p.size * scale, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
+  ctx.globalAlpha = 1;
 
   // Material cards flying in from the left.
   const cardIn = Math.min(t / 0.45, 1);
@@ -137,7 +166,6 @@ function draw(now: number) {
     ctx.fillRect(-cw / 2 + 10 * scale, -ch / 2 + 24 * scale, cw * 0.68, 4 * scale);
     ctx.fillRect(-cw / 2 + 10 * scale, -ch / 2 + 34 * scale, cw * 0.52, 4 * scale);
     ctx.restore();
-    // Flow line card -> core.
     ctx.strokeStyle = `rgba(56,189,248,${0.15 + cardIn * 0.55})`;
     ctx.beginPath();
     ctx.moveTo(x + cw / 2, y);
@@ -145,7 +173,8 @@ function draw(now: number) {
     ctx.stroke();
   }
 
-  // Agent core with orbital rings.
+  // Agent core with orbital rings. Gradient is cached per resize; the
+  // pulse only changes the drawn radius.
   const corePulse = 1 + Math.sin(elapsed * 0.006) * 0.05;
   for (let i = 0; i < 3; i += 1) {
     ctx.save();
@@ -159,12 +188,7 @@ function draw(now: number) {
     ctx.stroke();
     ctx.restore();
   }
-  const core = ctx.createRadialGradient(cx, cy, 0, cx, cy, 46 * scale);
-  core.addColorStop(0, "#ffffff");
-  core.addColorStop(0.35, "#7dd3fc");
-  core.addColorStop(0.75, "#2563eb");
-  core.addColorStop(1, "rgba(37,99,235,0)");
-  ctx.fillStyle = core;
+  ctx.fillStyle = coreGradient ?? "#38bdf8";
   ctx.beginPath();
   ctx.arc(cx, cy, 46 * scale * corePulse, 0, Math.PI * 2);
   ctx.fill();
@@ -203,22 +227,54 @@ function draw(now: number) {
     ctx.fillRect(-pw / 2 + 10 * scale, ph / 2 - 15 * scale, pw * 0.44, 4 * scale);
     ctx.restore();
   }
+  ctx.globalAlpha = 1;
 
-  if (elapsed < REVEAL_MS) rafId = requestAnimationFrame(draw);
+  // rAF timeline drives the reveal, so slow frames cannot stretch or
+  // accumulate drift; the timer below is only a fallback.
+  if (elapsed >= REVEAL_MS) {
+    finish();
+    return;
+  }
+  rafId = requestAnimationFrame(draw);
 }
 
 function resize() {
   const canvas = canvasRef.value;
   if (!canvas) return;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  canvas.width = Math.floor(window.innerWidth * dpr);
-  canvas.height = Math.floor(window.innerHeight * dpr);
+  const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+  let w = Math.floor(window.innerWidth * dpr);
+  let h = Math.floor(window.innerHeight * dpr);
+  const cap = Math.min(1, MAX_CANVAS_W / w, MAX_CANVAS_H / h);
+  w = Math.max(1, Math.floor(w * cap));
+  h = Math.max(1, Math.floor(h * cap));
+  if (w === viewW && h === viewH && ctx) return;
+  viewW = w;
+  viewH = h;
+  canvas.width = w;
+  canvas.height = h;
+  ctx = canvas.getContext("2d", { alpha: false });
+  if (!ctx) return;
+  const cx = w / 2;
+  const cy = h * 0.42;
+  const scale = Math.min(w, h) / 520;
+  bgGradient = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(w, h) * 0.75);
+  bgGradient.addColorStop(0, "#12275c");
+  bgGradient.addColorStop(0.45, "#081636");
+  bgGradient.addColorStop(1, "#030816");
+  coreGradient = ctx.createRadialGradient(cx, cy, 0, cx, cy, 46 * scale);
+  coreGradient.addColorStop(0, "#ffffff");
+  coreGradient.addColorStop(0.35, "#7dd3fc");
+  coreGradient.addColorStop(0.75, "#2563eb");
+  coreGradient.addColorStop(1, "rgba(37,99,235,0)");
+  // Initial quality from viewport area; adaptQuality steps down further
+  // only if real frame times demand it.
+  const area = window.innerWidth * window.innerHeight;
+  particleBudget = area > 2_200_000 ? 70 : area > 900_000 ? 90 : 60;
 }
 
 function onResize() {
-  resize();
-  // Resizing clears the canvas; repaint the static frame in reduced mode.
-  if (reducedMotion.value && startAt && !finished) draw(startAt + REVEAL_MS);
+  window.clearTimeout(resizeTimer);
+  resizeTimer = window.setTimeout(resize, 150);
 }
 
 onMounted(() => {
@@ -229,21 +285,16 @@ onMounted(() => {
     finished = true;
     return;
   }
-  reducedMotion.value = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // Every first visit plays the full ~3s brand intro, including systems
+  // with animations turned off (prefers-reduced-motion): Dan explicitly
+  // wants the brand opening, and the skip button stays available.
   resize();
   window.addEventListener("resize", onResize);
   // Start the clock only after the overlay has actually painted.
   requestAnimationFrame(() => requestAnimationFrame(() => {
     startAt = performance.now();
-    if (reducedMotion.value) {
-      // No large motion: paint one composed brand/pipeline frame, hold it
-      // briefly, then fade out. Skip button stays available throughout.
-      draw(startAt + REVEAL_MS);
-      revealTimer = window.setTimeout(finish, REDUCED_HOLD_MS);
-      return;
-    }
     rafId = requestAnimationFrame(draw);
-    revealTimer = window.setTimeout(finish, TOTAL_MS - 450);
+    revealTimer = window.setTimeout(finish, REVEAL_MS + 250);
   }));
 });
 
@@ -251,6 +302,7 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(rafId);
   window.clearTimeout(revealTimer);
   window.clearTimeout(hideTimer);
+  window.clearTimeout(resizeTimer);
   window.removeEventListener("resize", onResize);
 });
 </script>
@@ -315,18 +367,4 @@ onBeforeUnmount(() => {
 @keyframes dh-letter-in { to { opacity: 1; transform: none; } }
 @keyframes dh-fade-in { to { opacity: 1; } }
 @keyframes dh-progress { from { transform: scaleX(0); } to { transform: scaleX(1); } }
-/* Reduced motion (e.g. Windows animations off): show a static brand frame
-   instead of hiding the intro or playing large motion. */
-.dh-intro--reduced { transition: opacity 0.45s ease; }
-.dh-intro--reduced.dh-intro--leaving { transform: none; }
-.dh-intro--reduced .dh-intro__mark,
-.dh-intro--reduced .dh-intro__word span,
-.dh-intro--reduced .dh-intro__tagline,
-.dh-intro--reduced .dh-intro__progress span { animation: none; opacity: 1; transform: none; }
-@media (prefers-reduced-motion: reduce) {
-  .dh-intro__mark,
-  .dh-intro__word span,
-  .dh-intro__tagline,
-  .dh-intro__progress span { animation: none; opacity: 1; transform: none; }
-}
 </style>
